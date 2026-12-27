@@ -41,7 +41,8 @@ jobs:
           mkdir -p "$HOME/proof" && open -a "$app"
           for i in 1 2 3 4; do sleep 15; screencapture -x "out/${{ matrix.os }}-$i.png" || true; done
           ps axo pid,rss,command | grep -i "[V]ibeLink" | tee out/processes.txt
-          "$app/Contents/MacOS/vibelink" status | tee out/status.txt || true
+          "$app/Contents/MacOS/vibelink" status 2>&1 | tee out/status.txt || true
+          "$app/Contents/MacOS/vibelink" --json workspace list 2>&1 | tee -a out/status.txt || true
           find "$HOME/Library/Application Support" "$HOME/.vibelink" -iname "*.log*" -path "*ibe*ink*" -exec sh -c 'echo "== $1"; tail -80 "$1"' _ {} \; > out/logs.txt 2>/dev/null || true
           ls "$HOME/Library/Logs/DiagnosticReports" > out/crashes.txt 2>/dev/null || true
           pgrep -f "$app/Contents/MacOS/app"
