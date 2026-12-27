@@ -1,0 +1,58 @@
+# Builds the universal macOS package of VibeLink Desktop from the source archive of a release here.
+# Started by hand only. It uses no secret and can write nothing, because the build runs the code of
+# all dependencies. The DMG is an artifact of the run.
+name: macOS package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without v, for example 0.8.63'
+        required: true
+        type: string
+      sha256:
+        description: 'SHA-256 of the source archive'
+        required: true
+        type: string
+      tag:
+        description: "Release that has the archive, for example v0.8.63"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA256: ${{ inputs.sha256 }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Take the source archive of the release and check it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]
+          [[ "$SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "VibeLink_${VERSION}_source.tar.gz" --output source.tar.gz
+          echo "$SHA256  source.tar.gz" | shasum -a 256 --check
+          mkdir source
+          tar -xzf source.tar.gz -C source --strip-components=1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and check the package
+        run: |
+          bash source/scripts/macos-package.sh "$PWD/package"
+          test -f "package/VibeLink_${VERSION}_universal.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vibelink-macos-${{ inputs.version }}
+          path: package/*.dmg
+          if-no-files-found: error
+          retention-days: 7
