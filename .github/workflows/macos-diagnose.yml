@@ -1,0 +1,54 @@
+# Finds out why a program of the macOS package waits. Started by hand only; uses no secret.
+name: macOS diagnosis
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Start the package and look at the waiting program
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]
+          mkdir out
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "VibeLink_${VERSION}_universal.dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint /tmp/dmg "VibeLink_${VERSION}_universal.dmg"
+          cp -R /tmp/dmg/*.app /Applications/
+          bin=/Applications/VibeLink.app/Contents/MacOS
+          open -a /Applications/VibeLink.app
+          sleep 25
+          "$bin/vibelink" status > out/status.txt 2>&1 &
+          cli=$!
+          sleep 4
+          sample "$cli" 2 -file out/sample-cli.txt || true
+          screencapture -x out/waiting.png || true
+          lsof -U -p "$cli" -a > out/lsof.txt 2>&1 || true
+          ps axo pid,command | grep -i 'securityagent\|[V]ibeLink' > out/processes.txt || true
+          wait "$cli" || true
+          for p in app vibelink vibelink-terminal-host vibelink-computer-host; do codesign -d -r- -vv "$bin/$p"; done > out/signatures.txt 2>&1 || true
+          security dump-keychain 2>/dev/null | grep -E '"svce"|"acct"' > out/keychain-names.txt || true
+          cat out/status.txt out/lsof.txt out/processes.txt out/signatures.txt out/keychain-names.txt
+          grep -m1 -A60 'Call graph' out/sample-cli.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnosis
+          path: out
+          retention-days: 7
