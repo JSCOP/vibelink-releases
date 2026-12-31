@@ -12,6 +12,10 @@ result() { # MUST|INFO name exit-code detail
 limit() { local s="$1"; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
 shot() { screencapture -x "out/$1.png" 2>/dev/null || true; }
 field() { sed -n "s/^ *\"$1\": \"\(.*\)\".*/\1/p" | head -1; }
+# `open` hands on the environment of its caller; the Finder gives a program only this one.
+start_app() { env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL="$login_shell" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin open -a "$app"; }
+cpu_of() { top -l 2 -s 10 -pid "$1" -stats cpu | tail -1 | tr -d ' '; }
+login_shell="$(dscl . -read "/Users/$USER" UserShell | awk '{print $2}')"
 app=/Applications/VibeLink.app; bin="$app/Contents/MacOS"; cli="$bin/vibelink"
 
 cat > windows.swift <<'S'
@@ -21,7 +25,7 @@ for w in all {
   let owner = w[kCGWindowOwnerName as String] as? String ?? ""
   let layer = w[kCGWindowLayer as String] as? Int ?? 0
   let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
-  print("\(owner)|\(layer)|\(b["Width"] ?? 0)x\(b["Height"] ?? 0)")
+  print("\(owner)|\(layer)|\(b["Width"] ?? 0)x\(b["Height"] ?? 0)|\(b["X"] ?? 0)|\(b["Y"] ?? 0)")
 }
 S
 swiftc -O windows.swift -o windows 2>/dev/null
@@ -36,7 +40,7 @@ ready() { # seconds: waits until the command reaches the daemon
   echo "$1"; return 1
 }
 
-note "macOS $(sw_vers -productVersion) $(uname -m), language $language"
+note "macOS $(sw_vers -productVersion) $(uname -m), language $language, shell $login_shell"
 defaults write -g AppleLanguages "(\"$language\")"; defaults write -g AppleLocale "${language/-/_}"
 # An agent that only the shell of the user knows.
 mkdir -p "$HOME/only-here"; printf '#!/bin/sh\necho "agent found"\n' > "$HOME/only-here/trialagent"; chmod +x "$HOME/only-here/trialagent"
@@ -47,7 +51,7 @@ codesign --verify --deep --strict "$app"; result MUST 'signature is intact' $?
 [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version" ]; result MUST "version $version" $?
 spctl -a -vv "$app" > out/gatekeeper.txt 2>&1; result INFO 'Apple accepts the developer (Gatekeeper)' $? "$(tr '\n' ' ' < out/gatekeeper.txt)"
 
-open -a "$app"; opened=$SECONDS
+start_app; opened=$SECONDS
 for _ in $(seq 40); do [ "$(windows_of)" -gt 0 ] && break; sleep 0.5; done
 [ "$(windows_of)" -gt 0 ]; result MUST 'the window opens' $? "after about $((SECONDS - opened)) s"
 s=$(ready 45); result MUST 'the vibelink command reaches the daemon' $? "after $s s: $(head -c 160 out/status.txt | tr '\n' ' ')"
@@ -71,26 +75,29 @@ osascript -e 'tell application "VibeLink" to activate' >/dev/null 2>&1; sleep 2
 osascript -e 'tell application "System Events" to keystroke "v" using command down' -e 'delay 1' -e 'tell application "System Events" to key code 36' > out/keys.txt 2>&1
 sees 'pasted 42'; result INFO 'Cmd+V and Enter work in a terminal' $? "$(head -c 160 out/keys.txt)"; shot 3-paste
 
+pid=$(pgrep -f 'MacOS/app$' | head -1); d=$(pgrep -f 'MacOS/app --daemon' | head -1); sleep 10
+note "at rest: window $(cpu_of "$pid")% CPU, daemon $(cpu_of "$d")% CPU, one terminal"
+
 # In the browser of a pane.
 "$cli" browser new-tab --workspace "$ws" --pane "$pane" --url https://example.com > out/browser.txt 2>&1; sleep 8
 "$cli" browser state --workspace "$ws" --pane "$pane" >> out/browser.txt 2>&1; grep -q 'Example Domain' out/browser.txt; result INFO 'the browser of a pane opens a page' $? "$(grep -m1 -i 'error\|message' out/browser.txt | head -c 200)"
 shot 4-browser
 "$cli" --json computer capabilities > out/computer.txt 2>&1; result INFO 'computer control answers' $? "$(head -c 200 out/computer.txt)"
 
-# The red button hides the window; a click on the icon in the Dock brings it back.
-osascript -e 'tell application "System Events" to tell process "app" to perform action "AXPress" of (value of attribute "AXCloseButton" of window 1)' > out/close.txt 2>&1 ||
-  osascript -e 'tell application "System Events" to tell process "VibeLink" to perform action "AXPress" of (value of attribute "AXCloseButton" of window 1)' >> out/close.txt 2>&1
+# The close button of the window hides it; a click on the icon in the Dock brings it back.
+osascript -e 'tell application "VibeLink" to activate' >/dev/null 2>&1; sleep 1
+at=$(./windows | awk -F'|' '$1 ~ /VibeLink/ && $2 == 0 {split($3, s, "x"); if (s[1] > 300) {printf "{%d, %d}", $4 + s[1] - 23, $5 + 19; exit}}')
+osascript -e "tell application \"System Events\" to click at $at" > out/close.txt 2>&1
 sleep 3; n=$(windows_of); shot 5-closed
-if [ "$n" = 0 ]; then open -a "$app"; sleep 4; [ "$(windows_of)" -gt 0 ]; result MUST 'a hidden window comes back from the Dock' $?; else result INFO 'the test could close the window' 1 "$(tr '\n' ' ' < out/close.txt | head -c 200)"; fi
+if [ "$n" = 0 ]; then start_app; sleep 4; [ "$(windows_of)" -gt 0 ]; result MUST 'a hidden window comes back from the Dock' $?; else result INFO 'the test could close the window' 1 "$(tr '\n' ' ' < out/close.txt | head -c 200)"; fi
 
-pid=$(pgrep -f 'MacOS/app$' | head -1); d=$(pgrep -f 'MacOS/app --daemon' | head -1)
 sleep 15; ps -o pid,rss,pcpu,command -p "$pid" -p "$d" | tee out/processes.txt
-note "at rest: window $(ps -o rss= -p "$pid" | awk '{printf "%.0f MB", $1/1024}') $(ps -o pcpu= -p "$pid")% CPU, daemon $(ps -o rss= -p "$d" | awk '{printf "%.0f MB", $1/1024}') $(ps -o pcpu= -p "$d")% CPU"
+note "at rest: window $(ps -o rss= -p "$pid" | awk '{printf "%.0f MB", $1/1024}') $(cpu_of "$pid")% CPU, daemon $(ps -o rss= -p "$d" | awk '{printf "%.0f MB", $1/1024}') $(cpu_of "$d")% CPU, a page is open in the browser"
 
 # A daemon that died, and a complete second start.
 kill -9 "$d"; s=$(ready 45); result INFO 'the open window starts a new daemon after a crash' $? "after $s s"
 pkill -f 'MacOS/app' ; sleep 4; pkill -9 -f 'MacOS/app'; pkill -9 -f vibelink-terminal-host; sleep 2
-open -a "$app"; s=$(ready 45); result MUST 'it starts a second time' $? "after $s s"
+start_app; s=$(ready 45); result MUST 'it starts a second time' $? "after $s s"
 "$cli" workspace list 2>/dev/null | grep -q '"Proof"'; result MUST 'the workspace is still there' $?
 sleep 5; shot 6-second-start; p=$(password_window); [ -z "$p" ]; result MUST 'no password at the second start' $? "$p"
 
@@ -100,7 +107,7 @@ before=$(codesign -dvvv "$bin/app" 2>&1 | grep '^CDHash'); touch "$app/Contents/
 for f in vibelink vibelink-terminal-host vibelink-computer-host; do codesign -f -s - --preserve-metadata=entitlements -i "com.vibelink.trial.$f" "$bin/$f" 2>/dev/null; done
 codesign -f -s - --preserve-metadata=entitlements,identifier "$app" 2>/dev/null
 [ "$before" != "$(codesign -dvvv "$bin/app" 2>&1 | grep '^CDHash')" ]; result INFO 'the update has another signature' $?
-open -a "$app"; s=$(ready 45); result MUST 'it starts after an update' $? "after $s s"
+start_app; s=$(ready 45); result MUST 'it starts after an update' $? "after $s s"
 sleep 12; shot 7-after-update; p=$(password_window); [ -z "$p" ]; result INFO 'no password after an update' $? "$p"
 
 ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -iE '^(app|vibelink)' > out/crashes.txt; [ ! -s out/crashes.txt ]; result MUST 'no crash report' $? "$(tr '\n' ' ' < out/crashes.txt)"
