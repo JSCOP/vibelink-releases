@@ -23,7 +23,6 @@ jobs:
       matrix:
         include:
           - { os: macos-15, language: ko-KR }
-          - { os: macos-14, language: ko-KR }
           - { os: macos-15-intel, language: en-US }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

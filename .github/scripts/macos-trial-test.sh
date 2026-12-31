@@ -29,6 +29,17 @@ for w in all {
 }
 S
 swiftc -O windows.swift -o windows 2>/dev/null
+# A real click: the window draws its own buttons, so there is no element that a script could press.
+cat > click.swift <<'S'
+import CoreGraphics
+import Foundation
+let at = CGPoint(x: Double(CommandLine.arguments[1])!, y: Double(CommandLine.arguments[2])!)
+for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+  CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)!.post(tap: .cghidEventTap)
+  usleep(150000)
+}
+S
+swiftc -O click.swift -o click 2>/dev/null
 windows_of() { ./windows | awk -F'|' '$1 ~ /VibeLink/ && $2 == 0 {split($3, s, "x"); if (s[1] > 300) n++} END {print n + 0}'; }
 password_window() { ./windows | grep -iE 'SecurityAgent|coreauth|universalAccessAuthWarn' | tr '\n' ' '; }
 ready() { # seconds: waits until the command reaches the daemon
@@ -54,6 +65,13 @@ spctl -a -vv "$app" > out/gatekeeper.txt 2>&1; result INFO 'Apple accepts the de
 start_app; opened=$SECONDS
 for _ in $(seq 40); do [ "$(windows_of)" -gt 0 ] && break; sleep 0.5; done
 [ "$(windows_of)" -gt 0 ]; result MUST 'the window opens' $? "after about $((SECONDS - opened)) s"
+cat > screen.swift <<'S'
+import CoreGraphics
+let b = CGDisplayBounds(CGMainDisplayID()); print("\(Int(b.width)) \(Int(b.height))")
+S
+swiftc -O screen.swift -o screen 2>/dev/null; screen=$(./screen)
+./windows | awk -F'|' -v screen="$screen" '$1 ~ /VibeLink/ && $2 == 0 {split($3, s, "x"); split(screen, d, " "); if (s[1] > 300) {print $3 " at " $4 "," $5 " on " d[1] "x" d[2]; bad = $4 < 0 || $5 < 0 || $4 + s[1] > d[1] || $5 + s[2] > d[2]}} END {exit bad}' > out/place.txt
+result MUST 'the whole window is on the screen' $? "$(cat out/place.txt)"
 s=$(ready 45); result MUST 'the vibelink command reaches the daemon' $? "after $s s: $(head -c 160 out/status.txt | tr '\n' ' ')"
 sleep 6; shot 1-start
 p=$(password_window); [ -z "$p" ]; result MUST 'macOS asks for no password' $? "$p"
@@ -86,8 +104,8 @@ shot 4-browser
 
 # The close button of the window hides it; a click on the icon in the Dock brings it back.
 osascript -e 'tell application "VibeLink" to activate' >/dev/null 2>&1; sleep 1
-at=$(./windows | awk -F'|' '$1 ~ /VibeLink/ && $2 == 0 {split($3, s, "x"); if (s[1] > 300) {printf "{%d, %d}", $4 + s[1] - 23, $5 + 19; exit}}')
-osascript -e "tell application \"System Events\" to click at $at" > out/close.txt 2>&1
+at=$(./windows | awk -F'|' '$1 ~ /VibeLink/ && $2 == 0 {split($3, s, "x"); if (s[1] > 300) {printf "%d %d", $4 + s[1] - 23, $5 + 19; exit}}')
+./click $at > out/close.txt 2>&1; echo "clicked at $at" >> out/close.txt
 sleep 3; n=$(windows_of); shot 5-closed
 if [ "$n" = 0 ]; then start_app; sleep 4; [ "$(windows_of)" -gt 0 ]; result MUST 'a hidden window comes back from the Dock' $?; else result INFO 'the test could close the window' 1 "$(tr '\n' ' ' < out/close.txt | head -c 200)"; fi
 
