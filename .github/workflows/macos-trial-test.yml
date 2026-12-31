@@ -1,0 +1,50 @@
+# Uses a trial package on real Macs, Apple silicon and Intel. Started by hand only; writes nothing.
+name: macOS trial test
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+      run:
+        description: 'Run of "macOS trial package" that has the package'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  use:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, language: ko-KR }
+          - { os: macos-15-intel, language: en-US }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      RUN: ${{ inputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Take the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIAL_KEY: ${{ secrets.TRIAL_KEY }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name trial-package
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:TRIAL_KEY -in package.bin -out VibeLink.dmg
+      - name: Use it
+        run: bash .github/scripts/macos-trial-test.sh VibeLink.dmg "$VERSION" "${{ matrix.language }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: use-${{ matrix.os }}
+          path: out
+          retention-days: 7
